@@ -70,12 +70,46 @@ build_reference_cohort <- function(path) {
     record
   })
   cohort <- do.call(rbind, unname(Filter(Negate(is.null), pairs)))
-  cohort <- cohort[order(cohort$participant_id, cohort$interval_days, cohort$collection_id,
+  cohort <- cohort[order(cohort$participant_id, cohort$week_num, cohort$collection_id,
                          method = "radix"), ]
   rownames(cohort) <- NULL
-  stopifnot(!anyDuplicated(cohort[c("participant_id", "collection_id", "interval_days")]),
-            !anyDuplicated(cohort$mgx_sample_id), !anyDuplicated(cohort$mbx_sample_id),
-            !anyDuplicated(unique(cohort[c("participant_id", "diagnosis")])$participant_id))
+
+  # Base-R chronological pair check
+  same_person <- c(cohort$participant_id[-1L] == cohort$participant_id[-nrow(cohort)], FALSE)
+  gap_days <- ifelse(same_person,
+                     (c(cohort$week_num[-1L], NA_real_) - cohort$week_num) * 7,
+                     NA_real_)
+
+  gap_summary <- c(
+    total_rows = nrow(cohort),
+    terminal_na_rows = sum(is.na(gap_days)),
+    zero_day_gaps = sum(gap_days == 0, na.rm = TRUE),
+    eligible_7_to_28d = sum(gap_days >= 7 & gap_days <= 28, na.rm = TRUE),
+    over_28d_gaps = sum(gap_days > 28, na.rm = TRUE)
+  )
+  print(gap_summary)
+
+  zero_idx <- which(!is.na(gap_days) & gap_days == 0)
+  if (length(zero_idx) > 0L) {
+    zero_gap_pairs <- data.frame(
+      participant_id = cohort$participant_id[zero_idx],
+      diagnosis = cohort$diagnosis[zero_idx],
+      collection_id = cohort$collection_id[zero_idx],
+      next_collection_id = cohort$collection_id[zero_idx + 1L],
+      week_num = cohort$week_num[zero_idx],
+      next_week = cohort$week_num[zero_idx + 1L],
+      interval_days = cohort$interval_days[zero_idx]
+    )
+    print(zero_gap_pairs)
+  }
+
+  stopifnot(
+    sum(is.na(gap_days)) == length(unique(cohort$participant_id)),
+    !anyDuplicated(cohort[c("participant_id", "collection_id", "week_num")]),
+    !anyDuplicated(cohort$mgx_sample_id),
+    !anyDuplicated(cohort$mbx_sample_id),
+    !anyDuplicated(unique(cohort[c("participant_id", "diagnosis")])$participant_id)
+  )
   cohort
 }
 

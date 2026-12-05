@@ -1,0 +1,9 @@
+"cohort","transition","intervals","participants"
+"All eligible (n = 497)","O -> O",277,46
+"All eligible (n = 497)","O -> Y",70,35
+"All eligible (n = 497)","Y -> O",81,34
+"All eligible (n = 497)","Y -> Y",69,26
+"Primary supported (n = 351)","O -> O",181,29
+"Primary supported (n = 351)","O -> Y",57,29
+"Primary supported (n = 351)","Y -> O",55,21
+"Primary supported (n = 351)","Y -> Y",58,21
