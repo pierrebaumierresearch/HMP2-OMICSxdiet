@@ -1,58 +1,114 @@
 #!/usr/bin/env Rscript
-# Whole-grain recall and gut microbiome change in the HMP2 cohort
-# MCXA0046 | AI in Health-Environment | Analysis for HMP2_Report_v3.Rmd
+# Whole-grain recall and the gut microbiome in HMP2
+# MCXA0046 | AI in Health-Environment | Companion to HMP2_Report_v3.Rmd
 #
-# Terminal (R 4.5, tested on Linux)
-#   Rscript --vanilla HMP2_Analysis_script.R /path/to/HMP2 /path/to/new-results 4
-# Interactive R
+# Start here ----
+# Tested with R 4.5.0, digest 0.6.37, jsonlite 1.9.1, glmnet 4.1-8,
+# ranger 0.17.0 and rpart 4.1.24. This file installs nothing.
+# Supply the original files together in a folder or a ZIP. Keep both .gz files
+# compressed. The section "Input files" below lists their names and sources.
+#
+# In R, replace the two example paths with your input and a new output folder.
 #   source("HMP2_Analysis_script.R", encoding = "UTF-8")
-#   run_hmp2("/path/to/HMP2", "new-results", workers = 4)
+#   results <- run_hmp2("data/raw", "HMP2_results")
+#   View(results)
 #
-# Supply a directory containing the three original files listed below. Keep the
-# TSV and BIOM files compressed. A ZIP containing one copy of each also works.
-# Install digest and jsonlite before running. All other packages ship with R.
-# No other scripts, stored estimates, internet connection or Pandoc are needed.
-# Use a new output directory. The last argument sets the number of workers
-# for simulations. Omit it for one worker or set HMP2_WORKERS. On Windows and
-# in RStudio the simulation runs serially. On Linux, use one BLAS thread per
-# worker (OPENBLAS_NUM_THREADS=1 and OMP_NUM_THREADS=1 in the launching shell).
-# The full 999-history tree refit is the longest step. It can take tens of minutes.
+# In a Linux terminal with four workers
+#   OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 Rscript --vanilla HMP2_Analysis_script.R data/raw HMP2_results 4
+# Windows and RStudio run serially. Refitting the trees is the longest step.
 #
-# Output guide
-#   tables/       Tables 1-3 as CSV, in manuscript order
-#   figures/      Figures 1-4 as flow, rank, pooling and clinical PNG files
-#   estimates/    Aggregate evidence behind the text, tables and figures
-#   findings.csv  Selected manuscript results calculated from these estimates
-#   session.txt   R and package versions, settings and input fingerprints
+# Read the four questions first. All supporting functions are in this file.
+# Start with findings.csv, then follow the table and figure numbers in the paper.
+# estimates/ contains the underlying group results. session.txt records versions.
 #
-# Reading guide
-#   1-2. Data, adjacency and within-person matching
-#   3.   Primary CD shifts, sensitivity analyses and adjusted rank scores
-#   4.   Nested ridge prediction and switch classification, including Holm tests
-#   5.   Hierarchical partial pooling, held-out performance and Gaussian processes
-#   6.   Other foods, clinical adjustment, community turnover and stool metabolites
-#   7-8. Report tables, figures, checks and run_hmp2()
+# Y = whole grains reported yesterday. O = any other valid answer.
+# Compare O to Y with O to O, and Y to O with Y to Y, within the same person.
+# A switch describes a change in recall. It does not establish a dietary effect.
+# CD = Crohn's disease, UC = ulcerative colitis, nonIBD = people without IBD.
 #
-# Y = reported eating whole grains yesterday. O = another valid answer.
-# "starting" compares O to Y with O to O. "stopping" compares Y to O with Y to Y.
-# In the reverse test, "after starting" and "after stopping" label these same
-# two strata (initial O and initial Y, respectively). "both" combines the strata.
-# Labels describe questionnaire transitions. A switch does not establish a change
-# in habitual intake. Effects for genera are relative to the 22-genus panel.
-# CD = Crohn's disease, UC = ulcerative colitis, nonIBD = participants without IBD.
-# The primary CD analysis is unadjusted. The highlighted genus comparisons use L2.
-# The additional analyses are exploratory. Each simultaneous band has its own family.
-#
-# Report revision e52c2e6. Methods drawn from the R analyses at 05555ea and e6f1d69
-# in pierrebaumierresearch/HMP2-OMICSxdiet. Data come from HMP2 (Lloyd-Price et al.,
-# Nature 2019, doi:10.1038/s41586-019-1237-9). Original file locations
-#   https://g-227ca.190ebd.75bc.data.globus.org/ibdmdb/metadata/hmp2_metadata_2018-08-20.csv
-#   https://g-227ca.190ebd.75bc.data.globus.org/ibdmdb/products/HMP2/MGX/2018-05-04/taxonomic_profiles_3.tsv.gz
-#   https://g-227ca.190ebd.75bc.data.globus.org/ibdmdb/products/HMP2/MBX/HMP2_metabolomics_w_metadata.biom.gz
+# Adapted from pierrebaumierresearch/HMP2-OMICSxdiet at 64271fa. The package
+# trees use different split rules. Their scores and tests are recomputed here.
 
 run_hmp2 <- local({
 
-  # 1. Input files and questionnaire coding ----
+  # Study workflow ----
+  analyse <- function(paths, out, workers) {
+    metadata <- read_meta(paths[1])
+    profiles <- load_profiles(metadata, paths)
+    pairs <- intervals(profiles)
+    crohn <- cd_cohort(profiles, pairs)
+    results <- describe_cohort(profiles, pairs, crohn)  # Table 1 and Figure 1
+
+    # Q1. Do microbial changes differ when the whole-grain answer changes?
+    # Compare each person with themselves. Keep the primary CD analysis
+    # separate from the adjusted comparisons across diagnoses (Figure 2).
+    message("Q1  Matching intervals and estimating within-person differences")
+    results <- c(results, study_contrasts(crohn))
+    fits <- list()
+    for (level in 0:3) for (group in sets) {
+      fits[[paste0(group, level)]] <- one_fit(profiles, pairs, group, level, 5000L)
+    }
+    results$all_shifts <- bind(lapply(fits, "[[", "tab"))
+    results$all_support <- bind(lapply(fits, "[[", "count"))
+    stopifnot(nrow(results$all_shifts) == 704L,
+              max(abs(results$primary$estimate - fits$CD0$tab$estimate)) < 1e-9)
+    adjusted <- fits[paste0(sets, 2)]  # L2 controls for technical and dietary changes.
+    results$rank_refits <- bind(lapply(sets, function(group)
+      rank_intervals(profiles, adjusted[[paste0(group, 2)]]$fit, group, 2000L)))
+
+    # Q2. Can we predict the later profile or detect a change in recall?
+    # Table 2 compares carrying the earlier profile forward with two ridge models.
+    # Run the longer reverse test last so the tables and plots are available early.
+    message("Q2  Predicting the later profile for participants held out of training")
+    results <- c(results, predict_study(crohn, workers))
+
+    # Q3. Do the groups share a response? Do similar people respond alike?
+    # Pool estimates across diagnoses (Figure 3), check performance in new
+    # participants and study similarity in diet and microbiome space (Table 3).
+    message("Q3  Estimating shared responses and checking predictions in 40 splits")
+    hierarchy <- model_inputs(adjusted[paste0(groups, 2)])
+    results$hierarchical_shifts <- posterior_effects(hierarchy, spread_fit(hierarchy))
+    results$hierarchical_holdout <- response_validation(profiles, adjusted, B = 40L)
+    results$spatial_foods <- spatial_models(profiles, adjusted)
+
+    # Q4. Could other foods, symptoms or treatment explain the patterns?
+    # Figure 4 distinguishes a change in sample from a change in adjustment.
+    # The stool metabolites have a separate visit schedule.
+    message("Q4  Checking other foods, clinical adjustment and stool metabolites")
+    results$complete_case_check <- clinical_bridge(profiles, fits)
+    results$food_contrasts <- food_fits(profiles)
+    results$other_foods_fixed <- adjust_individual(profiles, pairs)
+    results$diet_turnover <- bind(lapply(sets, function(g) turnover_check(profiles, pairs, g)))
+    results <- c(results, metabolomics(load_acids(metadata, paths)))
+    stopifnot(nrow(results$acid_whole_grain) == 18L, sum(results$acid_visits$kept_rows) == 546L,
+              nrow(results$rank_refits) == 88L, nrow(results$hierarchical_shifts) == 176L)
+    write_tables(results, file.path(out, "estimates"))
+    write_tables(report_tables(results), file.path(out, "tables"))
+    course_plots(results, file.path(out, "figures"))
+    model_plots(results, file.path(out, "figures"))
+    fold_hash <- crohn$fold_hash
+    rm(fits, adjusted, metadata, crohn, hierarchy)
+    invisible(gc())
+
+    # Q2, reverse direction. Is a person's switch easier to identify than
+    # expected under simulated histories with the same transition counts?
+    message("Q2  Testing 36 scores on 999 shared histories with ", workers, " worker(s)")
+    tests <- test_paths(profiles, pairs, workers, B = 999L)
+    message("Q2  Checking the UC ridge result on 9,999 additional histories")
+    tests$uc_precision <- uc_precision(profiles, pairs, workers)
+    stopifnot(nrow(tests$reverse_paths) == 36L, all(tests$reverse_paths$draws == 999L),
+              all(tests$uc_precision$draws == 9999L))
+    write_tables(tests, file.path(out, "estimates"))
+    findings <- report_findings(c(results, tests))
+    write.csv(findings, file.path(out, "findings.csv"), row.names = FALSE)
+    list(findings = findings, fold_hash = fold_hash)
+  }
+
+  # Input files and questionnaire coding ----
+  # HMP2, Lloyd-Price et al., Nature 2019, doi:10.1038/s41586-019-1237-9
+  #   https://g-227ca.190ebd.75bc.data.globus.org/ibdmdb/metadata/hmp2_metadata_2018-08-20.csv
+  #   https://g-227ca.190ebd.75bc.data.globus.org/ibdmdb/products/HMP2/MGX/2018-05-04/taxonomic_profiles_3.tsv.gz
+  #   https://g-227ca.190ebd.75bc.data.globus.org/ibdmdb/products/HMP2/MBX/HMP2_metabolomics_w_metadata.biom.gz
 
   inputs <- data.frame(
     file = c("hmp2_metadata_2018-08-20.csv",
@@ -138,82 +194,7 @@ run_hmp2 <- local({
     matrix
   }
 
-  # 2a. Matched intervals in Crohn's disease ----
-
-  # Indices refer to the input order. Form neighbors before checking either endpoint
-  # so that an ambiguous day, an unusable profile or an unanswered kit breaks the pair.
-  adjacent_kit_rows <- function(participant_id, receipt_date, week_num, eligible) {
-    n <- length(participant_id)
-    stopifnot(length(receipt_date) == n, length(week_num) == n, length(eligible) == n,
-              inherits(receipt_date, "Date"), !anyNA(receipt_date), !anyNA(participant_id))
-    day <- data.frame(participant_id, receipt_date)
-    single <- !duplicated(day) & !duplicated(day, fromLast = TRUE)
-    idx <- order(participant_id, receipt_date, method = "radix")
-    a <- head(idx, -1L)
-    b <- tail(idx, -1L)
-    gap <- as.integer(receipt_date[b] - receipt_date[a])
-    keep <- single[a] & single[b] & eligible[a] & eligible[b] &
-      participant_id[a] == participant_id[b] & gap >= 7L & gap <= 28L &
-      is.finite(week_num[a]) & is.finite(week_num[b]) & week_num[b] > week_num[a]
-    data.frame(a = a[which(keep)], b = b[which(keep)])
-  }
-
-  # Both a switch and a stable interval must exist for this person and starting state.
-  same_start_support <- function(participant_id, start, end, eligible) {
-    stopifnot(is.logical(start), is.logical(end), is.logical(eligible),
-              length(participant_id) == length(start), length(end) == length(start),
-              length(eligible) == length(start), !anyNA(participant_id))
-    usable <- eligible %in% TRUE & !is.na(start) & !is.na(end)
-    group <- interaction(participant_id, start, drop = TRUE)
-    supported <- intersect(group[usable & start != end], group[usable & start == end])
-    usable & group %in% supported
-  }
-
-  # Use the same assays for both analyses. Reconstruct CD adjacency and
-  # support independently so we can cross-check the eligible kit pairs.
-  cd_cohort <- function(d) {
-    cd <- d$m$group == "CD"
-    m <- d$m[cd, ]
-    person <- m$id
-    id <- m$assay
-    receipt <- m$day
-    stopifnot(length(id) > 0L, all(nzchar(id)), all(nzchar(person)),
-              all(format(receipt, "%Y-%m-%d") == m$date_of_receipt))
-    valid_day <- !twins(data.frame(person, receipt)) & rowSums(d$X[cd, ]) > 0
-    stopifnot(all(valid_day == m$usable))
-    # Count valid days even when the dietary answer is missing.
-    detected <- colSums(d$X[cd & d$m$usable, , drop = FALSE] > 0)
-    panel <- names(detected)[2L * detected >= sum(valid_day)]
-    panel <- panel[order(sub("^.*[|]g__", "", panel), method = "radix")]
-
-    grain <- d$F[cd, wg]
-    yesterday <- grain >= 4L
-    three_days <- grain >= 3L
-    known_negative <- m$abx %in% 0
-    fold <- split_ids(person, 20261121L)
-    pair <- adjacent_kit_rows(person, receipt, m$week, valid_day & !is.na(grain))
-    a <- pair$a
-    b <- pair$b
-    intervals <- data.frame(
-      participant_id = person[a], earlier_id = id[a], later_id = id[b],
-      gap_days = as.integer(receipt[b] - receipt[a]), outer_fold = unname(fold[person[a]]),
-      start_y = yesterday[a], end_y = yesterday[b],
-      start_three_day = three_days[a], end_three_day = three_days[b],
-      both_antibiotic_negative = known_negative[a] & known_negative[b],
-      panel_eligible = m$positive[a] & m$positive[b]
-    )
-    support <- function(start, end, eligible) same_start_support(person[a], start, end, eligible)
-    intervals$primary <- support(intervals$start_y, intervals$end_y, intervals$panel_eligible)
-    intervals$three_day <- support(intervals$start_three_day, intervals$end_three_day,
-                                   intervals$panel_eligible)
-    intervals$antibiotic_negative <- support(intervals$start_y, intervals$end_y,
-                                              intervals$panel_eligible & intervals$both_antibiotic_negative)
-
-    list(intervals = intervals, panel = panel, p = d$P[cd, , drop = FALSE],
-         all_people = person, folds = fold, detected = detected, valid_days = sum(valid_day))
-  }
-
-  # 2b. Extension to three groups and technical adjustment ----
+  # Link the profiles and form consecutive visit pairs ----
 
   # d contains ordered assays. Each row of v is one eligible interval with
   # endpoints a and b. st is its starting state and sw indicates a switch.
@@ -389,7 +370,75 @@ run_hmp2 <- local({
     as.data.frame(as.list(x))
   }
 
-  # 3a. Primary CD contrasts and three sensitivity analyses ----
+  # Check the CD sample against the ordered visits before looking at outcomes.
+  # An unanswered or ambiguous visit must break a pair, even when skipping it
+  # would otherwise leave a gap of 7 to 28 days.
+  cd_cohort <- function(d, pairs) {
+    m <- d$m
+    cd <- m$group == "CD"
+    q <- pairs[cd[pairs$a], ]
+    usable <- cd & !twins(data.frame(m$id, m$day)) & rowSums(d$X) > 0
+    stopifnot(all(usable == (cd & m$usable)), sum(usable) == 722L,
+              all(nzchar(m$id[cd])), all(nzchar(m$assay[cd])),
+              all(format(m$day[cd], "%Y-%m-%d") == m$date_of_receipt[cd]))
+    eligible <- usable & !is.na(d$F[, wg])
+    earlier <- seq_len(nrow(m) - 1L)
+    later <- earlier + 1L
+    days <- as.integer(m$day[later] - m$day[earlier])
+    keep <- eligible[earlier] & eligible[later] & m$id[earlier] == m$id[later] &
+      days >= 7L & days <= 28L & m$week[later] > m$week[earlier]
+    stopifnot(identical(earlier[keep], q$a), identical(later[keep], q$b))
+
+    # Use all usable CD days for prevalence, including days with no food answer.
+    detected <- colSums(d$X[usable, , drop = FALSE] > 0)
+    panel <- names(detected)[2L * detected >= sum(usable)]
+    panel <- panel[order(sub("^.*[|]g__", "", panel), method = "radix")]
+    folds <- split_ids(m$id[cd], 20261121L)
+    signature <- paste0(names(folds), "\t", folds, "\n", collapse = "")
+    hash <- digest::digest(signature, algo = "sha256", serialize = FALSE)
+    stopifnot(hash == "6f90a17784c1e79196d55d81998f272e689f48ac3d257c66df32c57cfa8e8a93")
+
+    # Recheck support in each participant and starting state. Repeat matching
+    # after changing the recall window or excluding antibiotic exposure.
+    match_pairs <- function(start, end, keep) {
+      strata <- interaction(q$id, start, drop = TRUE)
+      both <- intersect(strata[keep & start != end], strata[keep & start == end])
+      keep & strata %in% both
+    }
+    start <- d$F[q$a, wg]
+    end <- d$F[q$b, wg]
+    e <- data.frame(
+      participant_id = q$id, earlier_id = m$assay[q$a], later_id = m$assay[q$b],
+      gap_days = days[keep], outer_fold = unname(folds[q$id]),
+      start_y = start >= 4L, end_y = end >= 4L,
+      start_three_day = start >= 3L, end_three_day = end >= 3L,
+      primary = match_pairs(start >= 4L, end >= 4L, q$panel),
+      three_day = match_pairs(start >= 3L, end >= 3L, q$panel),
+      antibiotic_negative = match_pairs(start >= 4L, end >= 4L, q$panel & q$abx_free)
+    )
+    stopifnot(all(e$primary == q$L0), all(e$start_y == q$st), all((e$start_y != e$end_y) == q$sw))
+    list(intervals = e, panel = panel, p = d$P[cd, , drop = FALSE],
+         all_people = m$id[cd], fold_hash = hash, detected = detected)
+  }
+
+  describe_cohort <- function(d, v, s) {
+    e <- s$intervals
+    panel <- data.frame(genus = sub("^.*[|]g__", "", s$panel),
+                        detected_days = unname(s$detected[s$panel]))
+    stopifnot(ncol(s$p) == 187L, nrow(panel) == 22L, identical(panel$genus, d$panel),
+              nrow(e) == 497L, n_id(e$participant_id) == 52L, sum(e$primary) == 351L,
+              sum(v$L2) == 766L, n_id(v$id[v$L2]) == 76L, all(v$weeks >= 1 & v$weeks <= 4))
+    pair <- with(e, paste0(ifelse(start_y, "Y", "O"), ifelse(end_y, "Y", "O")))
+    labels <- c("OO", "OY", "YO", "YY")
+    transitions <- data.frame(pair = labels, eligible = as.integer(table(factor(pair, labels))),
+                              matched = as.integer(table(factor(pair[e$primary], labels))))
+    list(cohort_flow = cohort_flow(d, v), panel = panel, transitions = transitions)
+  }
+
+  # Q1. Primary CD contrasts and three sensitivity analyses ----
+  # A positive estimate means a larger relative increase for a switch than
+  # for a stable answer. A value of 1 represents a factor of two on the
+  # panel-relative scale. We cannot infer absolute bacterial counts.
 
   # The unadjusted CD comparison uses a fixed pseudocount of 10^-6. Change
   # one assumption at a time for the offset, window and antibiotic checks.
@@ -485,7 +534,7 @@ run_hmp2 <- local({
     out
   }
 
-  # 3b. Adjustment levels L0 to L3 and simultaneous intervals ----
+  # Q1. Adjustment levels L0 to L3 and simultaneous intervals ----
 
   # L0 is unadjusted. L1 corrects batch, depth and elapsed time. L2 adds the number
   # and net direction of other dietary changes. L3 adds the eligible clinical terms.
@@ -644,7 +693,7 @@ run_hmp2 <- local({
     list(tab = tab, count = count, fit = fit, boot = boot)
   }
 
-  # 3c. Within-person ordering and participant bootstrap ----
+  # Q1. Within-person ordering and participant bootstrap ----
 
   # Refit the technical correction and both nuisance regressions on each
   # cluster bootstrap draw. Paired comparisons receive equal stratum weight.
@@ -689,7 +738,7 @@ run_hmp2 <- local({
                sim_low = pmax(0, a - width), sim_high = pmin(1, a + width), refits = B, row.names = NULL)
   }
 
-  # 4a. Predicting the later profile in CD ----
+  # Q2. Predicting the later profile in CD ----
 
   # Estimate the later composition. Features that require the later visit are
   # included only in the updated model. Every split is made by participant.
@@ -714,47 +763,29 @@ run_hmp2 <- local({
          source = study$all_people, frozen = e$outer_fold)
   }
 
-  scale_terms <- function(m, tr, te, w) {
-    mu <- as.numeric(crossprod(w, m[tr, , drop = FALSE]))
-    varying <- vapply(seq_len(ncol(m)), function(j) any(m[tr, j] != m[tr[1L], j]), logical(1))
-    centred <- sweep(m, 2, mu, "-")
-    centred[, !varying] <- 0
-    sd <- sqrt(colSums(w * centred[tr, , drop = FALSE]^2))
-    sd[!varying] <- 1
-    z <- sweep(centred, 2, sd, "/")
-    list(train = z[tr, , drop = FALSE], test = z[te, , drop = FALSE])
-  }
-
-  # Each equation has one genus-specific predictor and a few common predictors.
-  # Block elimination gives exactly the weighted ridge normal equations, without
-  # fitting 187 separate lm objects. The intercept (the weighted mean) is unpenalised.
+  # Fit each genus separately. An earlier profile enters one genus at a time.
+  # After adding the predicted changes, restore a valid microbial composition.
   loss_grid <- function(d, tr, te, cols, grid) {
     stopifnot(!length(intersect(d$k[tr], d$k[te])))
-    w <- d$weight[tr] / sum(d$weight[tr])
-    own <- scale_terms(d$a, tr, te, w)
-    shared <- scale_terms(d$x[, cols, drop = FALSE], tr, te, w)
-    mu <- as.numeric(crossprod(w, d$y[tr, ]))
-    y <- sweep(d$y[tr, ], 2, mu, "-")
-    zz <- crossprod(shared$train, w * shared$train)
-    za <- crossprod(shared$train, w * own$train)
-    zy <- crossprod(shared$train, w * y)
-    aa <- colSums(w * own$train^2)
-    ay <- colSums(w * own$train * y)
-    vapply(grid, function(lambda) {
-      inv <- solve(zz + diag(lambda, length(cols)))
-      b <- (ay - colSums(za * (inv %*% zy))) / (aa + lambda - colSums(za * (inv %*% za)))
-      shared_b <- inv %*% (zy - sweep(za, 2, b, "*"))
-      delta <- sweep(shared$test %*% shared_b + sweep(own$test, 2, b, "*"), 2, mu, "+")
-      h <- pmax(d$a[te, ] + delta, 0)
-      size <- sqrt(rowSums(h^2))
-      empty <- size == 0
-      if (any(empty)) {
-        h[empty,] <- d$a[te[empty], , drop = FALSE]
-        size[empty] <- 1
-      }
-      h <- h / size
-      stopifnot(max(abs(rowSums(h^2) - 1)) < 1e-10)
-      0.5 * rowSums((h - d$b[te, ])^2)
+    predictions <- lapply(seq_len(ncol(d$y)), function(j) {
+      x <- cbind(earlier = d$a[, j], d$x[, cols, drop = FALSE])
+      y <- d$y[tr, j]
+      weights <- d$weight[tr]
+      centre <- weighted.mean(y, weights)
+      spread <- sqrt(weighted.mean((y - centre)^2, weights))
+      if (spread == 0) return(matrix(centre, length(te), length(grid)))
+      model <- glmnet::glmnet(x[tr, ], (y - centre) / spread, weights = weights,
+                             alpha = 0, lambda = grid, thresh = 1e-22)
+      centre + spread * predict(model, newx = x[te, ])
+    })
+    vapply(seq_along(grid), function(i) {
+      change <- do.call(cbind, lapply(predictions, function(p) p[, i]))
+      later <- pmax(d$a[te, ] + change, 0)
+      empty <- rowSums(later) == 0
+      later[empty, ] <- d$a[te[empty], , drop = FALSE]
+      later <- later / sqrt(rowSums(later^2))
+      stopifnot(max(abs(rowSums(later^2) - 1)) < 1e-10)
+      0.5 * rowSums((later - d$b[te, ])^2)  # squared Hellinger distance
     }, numeric(length(te)))
   }
 
@@ -815,7 +846,7 @@ run_hmp2 <- local({
       improved = colSums(fit$gain > 0), row.names = NULL)
   }
 
-  predict_study <- function(study) {
+  predict_study <- function(study, workers) {
     d <- ridge_data(study)
     original <- nested(d, 20261121L)
     # Separate post hoc check. Stage 1 contains the earlier profile and time only.
@@ -825,17 +856,24 @@ run_hmp2 <- local({
     early$model <- c("profile_time", "baseline")
     early$comparator <- c("carry", "profile_time")
     stopifnot(abs(early$loss[2] - original$loss[2]) < 1e-12)
-    splits <- do.call(rbind, lapply(20261121:20261145, function(seed) {
+    by_split <- function(seed) {
       fit <- if (seed == 20261121) original else nested(d, seed)
       data.frame(seed = seed, carry = fit$loss[[1]], baseline = fit$loss[[2]], update = fit$loss[[3]],
         baseline_pct = 100 * mean(fit$gain[, 1]) / fit$loss[[1]],
         update_pct = 100 * mean(fit$gain[, 2]) / fit$loss[[2]])
-    }))
+    }
+    partitions <- parallel::mclapply(20261121:20261145, by_split, mc.cores = min(25L, workers),
+                                      mc.set.seed = FALSE, mc.allow.recursive = FALSE)
+    stopifnot(all(vapply(partitions, is.data.frame, logical(1))))
+    splits <- do.call(rbind, partitions)
     list(benchmark = gain_table(original), earlier_check = early, folds = original$folds, tuning = original$tuning,
          splits = splits)
   }
 
-  # 4b. Training-only adjustment and switch classification ----
+  # Q2. Can the microbial changes identify a switch in the food answer? ----
+  # "After starting" means the earlier answer was O. "After stopping"
+  # means the earlier answer was Y. "Both" includes both starting states.
+  # Each person and starting answer count once when we average the AUC.
 
   # Classification conditions on the common 22-genus panel. Training data alone
   # determine technical correction, adjustment coefficients, scaling and trees.
@@ -881,84 +919,52 @@ run_hmp2 <- local({
     unname(f[id])
   }
 
-  # Every reported tree predicts a single switch indicator or its residual.
-  # Form the numerator before division to preserve ties for binary targets.
-  split_gain <- function(L, y, left, n) {
-    d <- n * colSums(L * y) - left * sum(y)
-    (d / n)^2 / (left * (n - left))
-  }
-
-  # Preserve the order of the randomly proposed features for numerical ties.
-  # The same training threshold applies to both training and held-out rows.
-  split_choice <- function(gain) {
-    best <- max(gain)
-    if (best <= 1e-18) return(NA_integer_)
-    which(gain >= best * (1 - 1e-12))[1L]
-  }
-
-  # Randomised regression tree for a single response.
-  tree_predict <- function(X, Y, idx, to, depth, mtry, minleaf = 5L) {
-    y <- Y[idx, , drop = FALSE]
-    n <- length(idx)
-    leaf <- function() matrix(colMeans(y), length(to), ncol(y), byrow = TRUE)
-    if (depth == 0L || n < 2L * minleaf || !length(to)) return(leaf())
-    cols <- sample.int(ncol(X), min(mtry, ncol(X)))
-    x <- X[idx, cols, drop = FALSE]
-    # Candidate cut points are observed values, sampled in the training node.
-    s <- x[cbind(sample.int(n, length(cols), replace = TRUE), seq_along(cols))]
-    # Treat roundoff around the sampled predictor cut as equality.
-    s <- s + 1e-10 * pmax(1, abs(s))
-    L <- x <= rep(s, each = n)
-    left <- colSums(L)
-    good <- which(left >= minleaf & n - left >= minleaf)
-    if (!length(good)) return(leaf())
-    gain <- split_gain(L[, good, drop = FALSE], y[, 1], left[good], n)
-    select <- split_choice(gain)
-    if (is.na(select)) return(leaf())
-    u <- good[select]
-    tr <- L[, u]
-    te <- X[to, cols[u]] <= s[u]
-    ans <- matrix(0, length(to), ncol(y))
-    if (any(te)) ans[te,] <- tree_predict(X, Y, idx[tr], to[te], depth - 1L, mtry, minleaf)
-    if (any(!te)) ans[!te,] <- tree_predict(X, Y, idx[!tr], to[!te], depth - 1L, mtry, minleaf)
-    ans
-  }
-
-  ensemble <- function(X, Y, id, tr, te, seed, method, ntrees = 48L) {
-    stopifnot(ncol(Y) == 1L, !length(intersect(id[tr], id[te])),
-              all(is.finite(X)), all(is.finite(Y[tr, , drop = FALSE])))
+  # Use one count per person, then give that count to every interval from
+  # that person. Sampling individual rows would break the follow-up history.
+  tree_scores <- function(x, y, person, x_test, seed) {
     set.seed(seed)
-    people <- split(tr, id[tr])
-    m <- length(people)
-    p <- max(2L, ceiling(sqrt(ncol(X))))
-    if (method == "forest") {
-      ans <- matrix(0, length(te), ncol(Y))
-      for (i in seq_len(ntrees)) {
-        rows <- unlist(people[sample.int(m, m, replace = TRUE)], use.names = FALSE)
-        ans <- ans + tree_predict(X, Y, rows, te, 5L, p)
-      }
-      return(ans / ntrees)
+    group <- match(person, sort(unique(person)))
+    n <- max(group)
+    mtry <- max(2L, ceiling(sqrt(ncol(x))))
+
+    # Forest. Each tree sees a fresh bootstrap sample of training participants.
+    bags <- replicate(48L, tabulate(sample.int(n, n, replace = TRUE), n)[group],
+                      simplify = FALSE)
+    forest <- ranger::ranger(
+      x = x, y = y, num.trees = 48L, inbag = bags, mtry = mtry,
+      splitrule = "extratrees", num.random.splits = 1L, min.bucket = 5L,
+      max.depth = 5L, num.threads = 1L, oob.error = FALSE, seed = seed
+    )
+    forest_score <- predict(forest, data = x_test, num.threads = 1L, seed = seed)$predictions
+
+    # Boosting. Fit a small tree to the errors still left after previous trees.
+    # Select 80% of training participants and a set of predictors for each tree.
+    # The test rows receive predictions only. Their answers never enter the fit.
+    set.seed(seed)
+    settings <- rpart::rpart.control(maxdepth = 2L, minbucket = 5L, minsplit = 10L,
+                                     cp = 0, xval = 0, maxsurrogate = 0, maxcompete = 0)
+    profiles <- rbind(x, x_test)
+    score <- rep(mean(y), nrow(profiles))
+    for (i in seq_len(48L)) {
+      rows <- which(group %in% sample.int(n, ceiling(.8 * n)))
+      features <- sample.int(ncol(x), 2L * mtry)
+      train <- list(error = y[rows] - score[rows], predictors = x[rows, features])
+      tree <- rpart::rpart(error ~ predictors, data = train, method = "anova", control = settings)
+      score <- score + .08 * predict(tree, newdata = list(predictors = profiles[, features]))
     }
-    stopifnot(method == "boosting")
-    pred <- matrix(colMeans(Y[tr, , drop = FALSE]), nrow(Y), ncol(Y), byrow = TRUE)
-    rows_all <- c(tr, te)
-    for (i in seq_len(ntrees)) {
-      rows <- unlist(people[sample.int(m, ceiling(.8 * m))], use.names = FALSE)
-      residual <- Y[tr, , drop = FALSE] - pred[tr, , drop = FALSE]
-      target <- matrix(0, nrow(Y), ncol(Y))
-      target[tr,] <- residual
-      pred[rows_all,] <- pred[rows_all,] + .08 * tree_predict(X, target, rows, rows_all, 2L, 2L * p)
-    }
-    pred[te, , drop = FALSE]
+    cbind(forest = forest_score, boosting = tail(score, nrow(x_test)))
   }
 
-  estimate_ridge <- function(X, Y, tr, te, w, lambda = .1) {
-    w <- w[tr] / sum(w[tr])
-    x <- scale_terms(X, tr, te, w)
-    mu <- as.numeric(crossprod(w, Y[tr, , drop = FALSE]))
-    y <- sweep(Y[tr, , drop = FALSE], 2, mu)
-    b <- solve(crossprod(x$train, w * x$train) + diag(lambda, ncol(X)), crossprod(x$train, w * y))
-    sweep(x$test %*% b, 2, mu, "+")
+  # A ridge score uses all genera with a penalty on large coefficients.
+  # Standardise the binary outcome first to keep the penalty at 0.1 in the
+  # weighted least-squares objective. Predict on the original outcome scale.
+  ridge_score <- function(x, y, weights, x_test) {
+    mean_y <- weighted.mean(y, weights)
+    sd_y <- sqrt(weighted.mean((y - mean_y)^2, weights))
+    stopifnot(sd_y > 0)
+    model <- glmnet::glmnet(x, (y - mean_y) / sd_y, weights = weights,
+                           alpha = 0, lambda = .1, thresh = 1e-22)
+    mean_y + sd_y * drop(predict(model, newx = x_test))
   }
 
   within_auc <- function(y, p) {
@@ -971,28 +977,30 @@ run_hmp2 <- local({
   reverse_model <- function(d, q, g, item, L = 2L, trees = TRUE) {
     id <- q$id
     f <- folds_of(d, id)
-    Y <- matrix(as.numeric(q$sw), ncol = 1)
+    y <- as.numeric(q$sw)
     rules <- c("ridge", if (trees) c("forest", "boosting"))
-    prob <- matrix(NA_real_, nrow(q), length(rules), dimnames = list(NULL, rules))
+    scores <- matrix(NA_real_, nrow(q), length(rules), dimnames = list(NULL, rules))
     for (h in 1:4) {
       tr <- which(f != h)
       X <- train_changes(d, q, L, tr)
-      if (g == "All") X <- cbind(X, q$group == "UC", q$group == "nonIBD")
+      if (g == "All") X <- cbind(X, UC = q$group == "UC", nonIBD = q$group == "nonIBD")
       for (s in c(FALSE, TRUE)) {
         a <- which(f != h & q$st == s)
         b <- which(f == h & q$st == s)
         if (!length(b)) next
         stopifnot(!length(intersect(id[a], id[b])))
-        prob[b, 1] <- estimate_ridge(X, Y, a, b, person_weights(id))
-        if (trees) for (method in c("forest", "boosting"))
-          prob[b, method] <- ensemble(X, Y, id, a, b, 20261217 + h, method)
+        train <- X[a, , drop = FALSE]
+        test <- X[b, , drop = FALSE]
+        scores[b, "ridge"] <- ridge_score(train, y[a], person_weights(id)[a], test)
+        if (trees) scores[b, c("forest", "boosting")] <-
+          tree_scores(train, y[a], id[a], test, 20261217L + h)
       }
     }
-    stopifnot(all(is.finite(prob)))
+    stopifnot(all(is.finite(scores)))
     strata <- split(seq_along(id), paste(id, q$st))
     s <- vapply(strata, function(i) q$st[i[1]], logical(1))
-    bind(lapply(colnames(prob), function(method) {
-      score <- vapply(strata, function(i) within_auc(q$sw[i], prob[i, method]), numeric(1))
+    bind(lapply(colnames(scores), function(method) {
+      score <- vapply(strata, function(i) within_auc(q$sw[i], scores[i, method]), numeric(1))
       bind(lapply(c("after starting", "after stopping", "both"), function(k) {
         take <- switch(k, "after starting" = !s, "after stopping" = s, "both" = rep(TRUE, length(s)))
         data.frame(item = item, set = g, level = L, learner = method, direction = k,
@@ -1001,7 +1009,7 @@ run_hmp2 <- local({
     }))
   }
 
-  # 4c. Conditional randomisation and multiplicity correction ----
+  # Q2. Conditional randomisation and multiplicity correction ----
 
   # Each draw sets its own seed. Keep columns in draw order regardless of
   # the number of workers so the serial and parallel summaries agree.
@@ -1066,7 +1074,7 @@ run_hmp2 <- local({
   }
 
   path_population <- function(d, v) {
-    # L2 = two usable panels and batches with >=18 of the 20 OTHER items.
+    # L2 needs two usable panels and batches, with at least 18 other answers.
     D <- d$F[v$b, -wg, drop = FALSE] - d$F[v$a, -wg, drop = FALSE]
     keep <- v$panel & v$technical & rowSums(is.na(D)) <= 2
     stopifnot(identical(as.logical(support_mask(v$id, v$st, v$sw, keep)), as.logical(v$L2)))
@@ -1149,7 +1157,10 @@ run_hmp2 <- local({
        mc_low_95 = limits[, 1], mc_high_95 = limits[, 2], row.names = NULL)
   }
 
-  # 5a. Hierarchical Gaussian model for six group-by-direction shifts ----
+  # Q3. Can the three diagnostic groups inform each other? ----
+  # Each genus has two directions in each of three groups. The hierarchy
+  # lets uncertain estimates move towards a common response. We retain the
+  # covariance of the two directions and average over the prior scale grid.
 
   # For g in {CD, UC, nonIBD} and s = +1 toward Y or -1 away, use
   # alpha + a[g] + s * (beta + b[g]). Bootstrap covariances are scaled
@@ -1257,7 +1268,7 @@ run_hmp2 <- local({
     bind(out)
   }
 
-  # 5b. Validation across 40 participant splits ----
+  # Q3. Validation across 40 participant splits ----
 
   plug_in <- function(C, genus) {
     G <- length(genus)
@@ -1339,7 +1350,9 @@ run_hmp2 <- local({
                fraction_positive = colMeans(skill > 0), row.names = NULL)
   }
 
-  # 5c. Gaussian process over profiles and over food answers ----
+  # Q3. Does similarity in diet or in the microbiome predict similar shifts? ----
+  # Distance here refers to profile similarity.
+  # The same visits define similarity and response, so this is descriptive.
 
   # Distances are profile similarities. They have no geographic interpretation.
   positions <- function(d, fit) {
@@ -1418,7 +1431,9 @@ run_hmp2 <- local({
     bind(rows)
   }
 
-  # 6a. Food screen, turnover and clinical sensitivity ----
+  # Q4. Food screen, turnover and clinical sensitivity ----
+  # Compare whole grains with each other eligible food under the same rules.
+  # Treat high ranks as exploratory leads for independent follow-up.
 
   cohort_flow <- function(d, v) {
     f <- function(g) {
@@ -1507,7 +1522,7 @@ run_hmp2 <- local({
     }))
   }
 
-  # 6b. Sparse stool assay and within-person contrasts ----
+  # Q4. Sparse stool assay and within-person contrasts ----
 
   # Read the hash-pinned sparse BIOM 1.0 source in chunks. Parsing the full JSON
   # array at once would create millions of temporary R objects.
@@ -1649,7 +1664,7 @@ run_hmp2 <- local({
          butyrate = butyrate, acid_antibiotic_free = restriction)
   }
 
-  # 7a. Report figures ----
+  # Draw Figures 1 to 4 from the estimates ----
 
   # Report figures generated only from validated aggregate tables.
   course_plots <- function(t, out) {
@@ -1796,7 +1811,7 @@ run_hmp2 <- local({
     dev.off()
   }
 
-  # 7b. Report tables and numerical results ----
+  # Build Tables 1 to 3 and the index of manuscript findings ----
 
   report_tables <- function(x) {
     # Table 1. Distinct participants at each stage of the analysis.
@@ -1912,15 +1927,17 @@ run_hmp2 <- local({
     }
   }
 
-  # 8. Run the study ----
+  # Running the script and recording the session ----
 
   function(raw_dir = Sys.getenv("HMP2_RAW_DIR", "data/raw"),
            output_dir = "HMP2_results",
            workers = Sys.getenv("HMP2_WORKERS", "1")) {
     started <- Sys.time()
-    need <- c("digest", "jsonlite")
+    need <- c("digest", "jsonlite", "ranger", "rpart", "glmnet")
     missing <- need[!vapply(need, requireNamespace, logical(1), quietly = TRUE)]
     if (length(missing)) stop("Please install the following R packages first: ", paste(missing, collapse = ", "))
+    if (!"min.bucket" %in% names(formals(ranger::ranger)))
+      stop("This script needs ranger with min.bucket support. Tested with ranger 0.17.0.")
     if (!capabilities("png")) stop("A build of R with PNG support is required.")
     if (!nzchar(output_dir) || file.exists(output_dir)) stop("Please choose a new output directory.")
     if (!nzchar(raw_dir) || !file.exists(raw_dir))
@@ -1950,99 +1967,38 @@ run_hmp2 <- local({
       stopifnot(nzchar(Sys.setlocale("LC_COLLATE", "C")))
     RNGkind("Mersenne-Twister", "Inversion", "Rejection")
 
-    message("[1/8] Verifying the three HMP2 inputs and constructing the cohorts.")
+    message("Checking file versions and building the study cohort")
     paths <- input_paths(raw_dir, stage)
     stopifnot(dir.create(output_dir, recursive = TRUE))
     out <- normalizePath(output_dir)
     for (subdir in c("estimates", "tables", "figures"))
       stopifnot(dir.create(file.path(out, subdir)))
     message("Output directory: ", out)
-    meta <- read_meta(paths[1])
-    d <- load_profiles(meta, paths)
-    v <- intervals(d)
-    s <- cd_cohort(d)
-    e <- s$intervals
-    folds <- s$folds
-    signature <- paste0(names(folds), "\t", folds, "\n", collapse = "")
-    fold_hash <- digest::digest(signature, algo = "sha256", serialize = FALSE)
-    stopifnot(fold_hash == "6f90a17784c1e79196d55d81998f272e689f48ac3d257c66df32c57cfa8e8a93")
-    panel <- data.frame(genus = sub("^.*[|]g__", "", s$panel),
-                        detected_days = unname(s$detected[s$panel]))
-    # Cross-check the CD-only construction against the multi-group implementation.
-    cd <- v$group == "CD"
-    stopifnot(ncol(s$p) == 187L, nrow(panel) == 22L, s$valid_days == 722L,
-              all(panel$genus == d$panel), nrow(e) == 497L, n_id(e$participant_id) == 52L,
-              all(e$gap_days >= 7 & e$gap_days <= 28), sum(e$primary) == 351L,
-              sum(v$L2) == 766L, n_id(v$id[v$L2]) == 76L, all(v$weeks >= 1 & v$weeks <= 4))
-    pairs <- function(a, b) paste(a, b, sep = "/")
-    keys <- pairs(e$earlier_id, e$later_id)
-    multi <- pairs(d$m$assay[v$a], d$m$assay[v$b])
-    stopifnot(!anyDuplicated(keys), setequal(keys, multi[cd]),
-              setequal(keys[e$primary], multi[cd & v$L0]))
-    pair <- with(e, paste0(ifelse(start_y, "Y", "O"), ifelse(end_y, "Y", "O")))
-    labels <- c("OO", "OY", "YO", "YY")
-    transitions <- data.frame(pair = labels, eligible = as.integer(table(factor(pair, labels))),
-                              matched = as.integer(table(factor(pair[e$primary], labels))))
-    x <- list(cohort_flow = cohort_flow(d, v), panel = panel, transitions = transitions)
-
-    message("[2/8] Estimating the primary CD contrasts, three sensitivities and nested ridge models.")
-    x <- c(x, study_contrasts(s), predict_study(s))
-    message("[3/8] Fitting 16 contrast families with 5,000 participant draws each.")
-    fits <- list()
-    for (level in 0:3) for (g in sets) {
-      fits[[paste0(g, level)]] <- one_fit(d, v, g, level, 5000L)
-    }
-    x$all_shifts <- bind(lapply(fits, "[[", "tab"))
-    x$all_support <- bind(lapply(fits, "[[", "count"))
-    mods <- fits[paste0(sets, 2)]
-    stopifnot(nrow(x$all_shifts) == 704L,
-              max(abs(x$primary$estimate - fits$CD0$tab$estimate)) < 1e-9)
-    clinical <- clinical_bridge(d, fits)
-    rm(fits)
-    message("[4/8] Refitting technical and dietary adjustments in 2,000 rank draws per group.")
-    x$rank_refits <- bind(lapply(sets, function(g)
-      rank_intervals(d, mods[[paste0(g, 2)]]$fit, g, 2000L)))
-
-    message("[5/8] Fitting the hierarchy, 40 participant holdouts and four Gaussian processes.")
-    inp <- model_inputs(mods[paste0(groups, 2)])
-    x$hierarchical_shifts <- posterior_effects(inp, spread_fit(inp))
-    x$hierarchical_holdout <- response_validation(d, mods, B = 40L)
-    x$spatial_foods <- spatial_models(d, mods)
-    message("[6/8] Comparing foods, clinical adjustment, turnover and six stool metabolites.")
-    x$complete_case_check <- clinical
-    x$food_contrasts <- food_fits(d)
-    x$other_foods_fixed <- adjust_individual(d, v)
-    x$diet_turnover <- bind(lapply(sets, function(g) turnover_check(d, v, g)))
-    x <- c(x, metabolomics(load_acids(meta, paths)))
-    stopifnot(nrow(x$acid_whole_grain) == 18L, sum(x$acid_visits$kept_rows) == 546L,
-              nrow(x$rank_refits) == 88L, nrow(x$hierarchical_shifts) == 176L)
-    write_tables(x, file.path(out, "estimates"))
-    write_tables(report_tables(x), file.path(out, "tables"))
-    course_plots(x, file.path(out, "figures"))
-    model_plots(x, file.path(out, "figures"))
-    rm(s, meta, mods)
-    invisible(gc())
-
-    message("[7/8] Running all 36 classifiers on 999 common histories (", workers, " worker(s)).")
-    tests <- test_paths(d, v, workers, B = 999L)
-    message("[8/8] Running the independent 9,999-draw UC ridge precision check.")
-    tests$uc_precision <- uc_precision(d, v, workers)
-    stopifnot(nrow(tests$reverse_paths) == 36L, all(tests$reverse_paths$draws == 999L),
-              all(tests$uc_precision$draws == 9999L))
-    write_tables(tests, file.path(out, "estimates"))
-    x <- c(x, tests)
-    findings <- report_findings(x)
-    write.csv(findings, file.path(out, "findings.csv"), row.names = FALSE)
+    study <- analyse(paths, out, workers)
     writeLines(c(R.version.string, paste("Platform", R.version$platform),
                  paste("LC_COLLATE", Sys.getlocale("LC_COLLATE")), paste("Workers", workers),
                  paste("RNG", paste(RNGkind(), collapse = ", ")),
                  vapply(need, function(p) paste(p, as.character(packageVersion(p))), ""),
                  paste("SHA-256", inputs$file, inputs$sha256),
-                 paste("SHA-256 CD folds", fold_hash),
+                 paste("SHA-256 CD folds", study$fold_hash),
                  sprintf("Elapsed minutes %.2f", as.numeric(difftime(Sys.time(), started, units = "mins")))),
                file.path(out, "session.txt"))
+    # Read the central results without searching through the exported tables.
+    primary <- subset(study$findings, section == "CD primary")
+    value <- setNames(study$findings$value, study$findings$measure)
+    message(sprintf("Q1  %d of %d primary CD contrasts exclude zero after joint adjustment.",
+                    primary$value[primary$measure == "simultaneous_excluding_zero"],
+                    primary$value[primary$measure == "contrasts"]))
+    message(sprintf("Q2  Prediction error changed by %+.2f%% when we added the later answer.",
+                    -value[["update_gain_pct"]]))
+    message(sprintf("    UC ridge AUC %.3f, raw p %.4f, Holm p %.4f over 36 tests.",
+                    value[["uc_ridge_auc"]], value[["uc_p_raw"]], value[["uc_p_holm"]]))
+    message(sprintf("Q3  Partial pooling beat the zero-contrast prediction in %.0f of 40 splits.",
+                    value[["improved_splits"]]))
+    message(sprintf("Q4  The within-person CD butyrate ratio (yesterday vs other) was %.2f.",
+                    value[["cd_butyrate_ratio"]]))
     message("ANALYSIS_OK  ", out)
-    invisible(findings)
+    invisible(study$findings)
   }
 
 })
