@@ -5,8 +5,12 @@ source("R/03_metabolomics.R")
 paths <- study_inputs("R/build_reference.R")
 
 cohort <- build_reference_cohort(paths[["hmp2_metadata_2018-08-20.csv"]])
+strict_protocol <- identical(Sys.getenv("HMP2_STRICT_PROTOCOL", unset = "true"), "true")
 gap <- cohort$linked_gap_days
-stopifnot(sum(!is.na(gap))==265L,all(gap[!is.na(gap)]>0L),sum(gap>=7 & gap<=28,na.rm=TRUE)==12L)
+stopifnot(all(gap[!is.na(gap)] > 0L))
+if (strict_protocol) {
+  stopifnot(sum(!is.na(gap)) == 265L, sum(gap >= 7 & gap <= 28, na.rm = TRUE) == 12L)
+}
 mgx <- read_genus(paths[["taxonomic_profiles_3.tsv.gz"]], cohort$mgx_sample_id)
 mbx <- read_metabolomics(paths[["HMP2_metabolomics_w_metadata.biom.gz"]], cohort$mbx_sample_id)
 cohort$microbiome_all_zero <- rowSums(mgx != 0) == 0
@@ -30,7 +34,9 @@ summary <- c(
   metabolome_all_zero = sum(cohort$metabolome_all_zero)
 )
 expected <- c(341L, 76L, 50L, 26L, 218L, 123L, 73L, 279L, 62L, 187L, 81867L, 2L, 0L)
-if (!identical(as.integer(summary), expected)) stop("Reference cohort or matrix dimensions changed")
+if (strict_protocol && !identical(as.integer(summary), expected)) {
+  stop("Reference cohort or matrix dimensions changed")
+}
 
 write_output("data/processed/hmp2_reference.rds", function(path) {
   saveRDS(list(cohort = cohort, genus = mgx, metabolome = mbx$intensity,

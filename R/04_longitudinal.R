@@ -79,11 +79,22 @@ build_mgx_cohorts <- function(metadata_path, taxon_path, analysis = FALSE) {
   day <- data.frame(person, receipt)
   single <- !duplicated(day) & !duplicated(day, fromLast = TRUE)
 
-  taxon_headers <- names(read.delim(taxon_path, nrows = 0L, check.names = FALSE,
-                                    quote = "", comment.char = ""))
+  raw_taxa <- read.delim(taxon_path, check.names = FALSE, quote = "", comment.char = "")
+  taxon_headers <- colnames(raw_taxa)
   stopifnot(!anyDuplicated(taxon_headers))
   has_profile <- paste0(id, "_profile") %in% taxon_headers
-  abundance <- read_genus(taxon_path, id[has_profile])
+  genus <- grepl("(^|\\|)g__[^|]+$", raw_taxa[[1L]])
+  genus_names <- raw_taxa[[1L]][genus]
+  columns <- match(paste0(id[has_profile], "_profile"), taxon_headers)
+  stopifnot(length(genus_names) == 187L, !anyDuplicated(genus_names), !anyNA(columns))
+  abundance <- t(as.matrix(raw_taxa[genus, columns, drop = FALSE]))
+  storage.mode(abundance) <- "double"
+  dimnames(abundance) <- list(id[has_profile], genus_names)
+  stopifnot(is.matrix(abundance), length(dim(abundance)) == 2L,
+            nrow(abundance) == sum(has_profile), ncol(abundance) == length(genus_names))
+  stopifnot(all(is.finite(abundance)), all(abundance >= 0))
+  
+
   positive <- has_profile
   positive[has_profile] <- rowSums(abundance) > 0
   valid_day <- single & positive

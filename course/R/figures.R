@@ -35,7 +35,7 @@ course_plots <- function(t, out) {
     y <- rev(seq_len(nrow(d)))
     stopifnot(min(d$band_low)>-5.3, max(d$band_high)<9.1)
     plot.new()
-    plot.window(xlim=c(-5.3,9.1),ylim=c(.5,22.5))
+    plot.window(xlim=c(-5.3,9.1),ylim=c(.5,nrow(d)+.5))
     mtext(c("Towards yesterday (29 people)","Away from yesterday (21 people)")[j],
           side=3,line=.65,cex=.95,font=2)
     alt <- y[y%%2==0]

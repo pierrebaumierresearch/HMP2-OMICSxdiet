@@ -28,13 +28,13 @@ build_reference_cohort <- function(path) {
   groups <- split(seq_len(nrow(data)), do.call(paste, c(data[keys], sep = "\t")))
   complete_foods <- Reduce(`&`, lapply(data[food_fields], function(x) x %in% food_answers))
 
+  ids <- data[["External ID"]]
   pairs <- lapply(groups, function(indices) {
     mgx <- indices[data$data_type[indices] == "metagenomics"]
     mbx <- indices[data$data_type[indices] == "metabolomics"]
     if (!length(mgx) || !length(mbx)) return(NULL)
     if (length(mbx) != 1L) stop("Multiple metabolomic profiles at a collection")
     group <- data[indices, ]
-    ids <- data[["External ID"]]
     if (length(unique(group$diagnosis)) != 1L ||
         !all(group$Antibiotics %in% c("Yes", "No")) ||
         length(unique(group$Antibiotics)) != 1L ||
@@ -71,7 +71,11 @@ build_reference_cohort <- function(path) {
     record[names(food_fields)] <- unname(as.list(data[mbx, food_fields]))
     record
   })
-  cohort <- do.call(rbind, unname(Filter(Negate(is.null), pairs)))
+  non_null_pairs <- Filter(Negate(is.null), pairs)
+  if (!length(non_null_pairs)) {
+    stop("No paired reference collections matched cohort criteria")
+  }
+  cohort <- do.call(rbind, unname(non_null_pairs))
   cohort <- order_reference(cohort)
   rownames(cohort) <- NULL
   stopifnot(!anyDuplicated(cohort[c("participant_id", "collection_id", "interval_days")]),

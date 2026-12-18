@@ -174,9 +174,9 @@ history_analysis <- function(s,control,workers=1L) {
       draws <- matrix(sample.int(n,B*n,TRUE),n)
       W[,f0==h] <- t(vapply(1:B,function(i)tabulate(draws[,i],nbins=n),integer(n)))
     }
-    sample <- parallel::mclapply(seq_len(B),function(i)one(W[i,]),mc.cores=workers,mc.set.seed=FALSE)
-    stopifnot(!any(vapply(sample,inherits,FALSE,"try-error")))
-    sims <- do.call(rbind,sample)
+    boot_res <- parallel::mclapply(seq_len(B),function(i)one(W[i,]),mc.cores=workers,mc.set.seed=FALSE)
+    stopifnot(!any(vapply(boot_res,inherits,FALSE,"try-error")))
+    sims <- do.call(rbind,boot_res)
     stopifnot(all(is.finite(sims)))
     ci <- unname(quantile(sims[,"gain"],c(.0125,.025,.5,.975,.9875)))
     data.frame(draws=B,participants=length(persons),gain_pct=unname(centre[1]),

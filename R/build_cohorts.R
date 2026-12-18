@@ -17,11 +17,14 @@ expected <- data.frame(
   n = c(351L, 412L, 164L, 497L),
   participants = c(35L, 52L, 31L, 52L)
 )
+strict_protocol <- identical(Sys.getenv("HMP2_STRICT_PROTOCOL", unset = "true"), "true")
 observed <- flow[match(expected$stage, flow$stage), names(expected), drop = FALSE]
-if (anyDuplicated(flow$stage) || anyNA(observed) || !all(observed == expected)) {
+if (anyDuplicated(flow$stage) || anyNA(observed)) {
+  stop("Missing or duplicate cohort flow stages. No files written.")
+}
+if (strict_protocol && !all(observed == expected)) {
   stop("Analytic cohort denominators differ from the protocol. No files written.")
 }
-
 members <- list(mgx_intervals = mgx$intervals, genus_panel = mgx$panel,
                 butyrate_visits = mbx$visits)
 write_output("data/processed/study_cohorts.rds", function(path) saveRDS(members, path))

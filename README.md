@@ -8,12 +8,12 @@ The primary analysis follows consecutive stool samples received 7–28 days apar
 
 The [R notebook](course/HMP2_Course.md) reports the primary association and the participant-held-out prediction benchmark. [Reproduction and checks](course/README.md) · [Cohort flow](results/tables/cohort_flow.csv)
 
-| Analysis | Question | Crohn’s cohort |
-| --- | --- | --- |
-| Whole grains and gut genera | How much does each genus change relative to the 22-genus panel on switched versus stable intervals? | 351 intervals, 35 participants |
-| Wider dietary change | Is a larger number of changes across 21 dietary items associated with greater turnover of the 187-genus community? | 412 intervals, 52 participants |
-| Stool butyrate | Within the same person, does stool butyrate intensity differ between visits when they report eating whole grains yesterday and visits when they report earlier or no intake in the past week? | 164 visits, 31 participants |
-| Predictive benchmark | Does the updated whole-grain report improve estimation of the later microbial profile in a held-out participant, given the earlier profile, earlier report and time between samples? | 497 intervals, 52 participants |
+| Analysis                    | Question                                                                                                                                                                                      | Crohn’s cohort                 |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Whole grains and gut genera | How much does each genus change relative to the 22-genus panel on switched versus stable intervals?                                                                                           | 351 intervals, 35 participants |
+| Wider dietary change        | Is a larger number of changes across 21 dietary items associated with greater turnover of the 187-genus community?                                                                            | 412 intervals, 52 participants |
+| Stool butyrate              | Within the same person, does stool butyrate intensity differ between visits when they report eating whole grains yesterday and visits when they report earlier or no intake in the past week? | 164 visits, 31 participants    |
+| Predictive benchmark        | Does the updated whole-grain report improve estimation of the later microbial profile in a held-out participant, given the earlier profile, earlier report and time between samples?          | 497 intervals, 52 participants |
 
 The analysis plan specifies the genus-level contrasts, participant-level uncertainty intervals, Bayesian bootstrap and participant-held-out ridge benchmark. It also describes checks for changes in symptoms, medication and other dietary reports. [Statistical analysis plan](docs/HMP2-analysis-plan.md)
 
@@ -22,6 +22,7 @@ The analysis plan specifies the genus-level contrasts, participant-level uncerta
 From the repository root on Linux or WSL, use R and `sha256sum`. The lockfile records R 4.5.0 and the package versions.
 
 ```bash
+Rscript -e "renv::restore()"
 Rscript --vanilla course/check.R
 Rscript --vanilla R/build_cohorts.R --download
 ```
@@ -36,7 +37,7 @@ Use a short branch and open a pull request for a change to the analysis. Include
 
 ## Data citation
 
-Lloyd-Price J, Arze C, Ananthakrishnan AN, et al. Multi-omics of the gut microbial ecosystem in inflammatory bowel diseases. *Nature* (2019). [Publication](https://doi.org/10.1038/s41586-019-1237-9) · [IBDMDB data downloads](https://ibdmdb.org/results)
+Lloyd-Price J, Arze C, Ananthakrishnan AN, et al. Multi-omics of the gut microbial ecosystem in inflammatory bowel diseases. _Nature_ (2019). [Publication](https://doi.org/10.1038/s41586-019-1237-9) · [IBDMDB data downloads](https://ibdmdb.org/results)
 
 ## Follow-up analysis
 

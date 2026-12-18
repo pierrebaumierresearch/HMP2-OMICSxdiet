@@ -71,7 +71,7 @@ contrast <- function(x, scenario) {
     diagnostics <- data.frame(
       primary_kits=length(union(q$earlier_id,q$later_id)),
       shared_kits=length(intersect(q$earlier_id,q$later_id)),
-      median_gap=median(e$gap_days), sparse_arms=sparse_arm,
+      median_gap=median(q$gap_days), sparse_arms=sparse_arm, # replace e by q -> reports the median time gap of the primary intervals actually analyzed
       contributors_both=nrow(both), matched_signs=sum(both[,1]>0 & both[,2]<0),
       reversed_signs=sum(both[,1]<0 & both[,2]>0), same_signs=sum(both[,1]*both[,2]>0),
       escherichia_zero_away=sum(z & start), escherichia_all_away=sum(start),

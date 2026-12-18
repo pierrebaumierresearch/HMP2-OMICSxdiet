@@ -7,6 +7,7 @@ Run from the root of the course repository, one level above this folder. The fir
 ```bash
 Rscript --vanilla tests/test_reference.R
 Rscript --vanilla tests/test_study_cohorts.R
+Rscript --vanilla tests/test_ridge_pipeline.R
 Rscript --vanilla course/checks.R
 Rscript --vanilla course/check.R
 Rscript --vanilla course/run.R data/raw course/local/replay-01
@@ -20,7 +21,7 @@ The study uses consecutive receipt dates and increasing week numbers. The main a
 With rmarkdown, knitr and Pandoc available, render from the project root. Default rendering uses the checked aggregate results. For a raw-data render set the two parameters to absolute paths for an existing input directory and a fresh output directory.
 
 ```r
-rmarkdown::render("course/HMP2_Course.Rmd")
+Rscript -e 'rmarkdown::render("course/HMP2_Course.Rmd")'
 ```
 
 ### What is checked?

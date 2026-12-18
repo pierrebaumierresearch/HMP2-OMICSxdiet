@@ -33,7 +33,15 @@ s <- build_mgx_cohorts(paths[1],paths[2],analysis=TRUE)
 e <- s$intervals
 stopifnot(ncol(s$abundance)==187L, length(s$panel)==22L, nrow(e)==497L,
           all(e$gap_days>=7 & e$gap_days<=28), length(unique(e$participant_id))==52L)
-s$p <- s$abundance / rowSums(s$abundance)
+if (!is.matrix(s$abundance) || length(dim(s$abundance)) != 2L) {
+    str(s$abundance)
+    stop("s$abundance is not a 2D matrix; check build_mgx_cohorts() output.")
+  }
+row_totals <- rowSums(s$abundance)
+stopifnot(all(is.finite(row_totals)), all(row_totals >= 0))
+s$p <- matrix(0, nrow = nrow(s$abundance), ncol = ncol(s$abundance), dimnames = dimnames(s$abundance))
+pos <- row_totals > 0
+s$p[pos, ] <- s$abundance[pos, , drop = FALSE] / row_totals[pos]
 folds <- split_ids(s$all_people,20261121)
 fold_sha <- sha(paste0(names(folds),"\t",folds,"\n",collapse=""))
 stopifnot(fold_sha=="6f90a17784c1e79196d55d81998f272e689f48ac3d257c66df32c57cfa8e8a93")
@@ -86,12 +94,18 @@ if (length(bad)) {
 stopifnot(!any(vapply(tables,function(d)
         any(grepl("(^|_)(id|date|person_id|participant_id)$",names(d))),logical(1))))
 message("Rebuilding the exploratory history and recall comparisons")
-history <- history_analysis(s,pred$splits,as.integer(Sys.getenv("HMP2_WORKERS","1")))
+workers <- suppressWarnings(as.integer(Sys.getenv("HMP2_WORKERS", "1")))
+if (length(workers) != 1L || is.na(workers) || workers < 1L) {
+  stop("HMP2_WORKERS must be a positive integer.")
+}
+history <- history_analysis(s, pred$splits, workers)
 check_history(history)
 state <- butyrate_states(m)$public
 check_states(state,tables$butyrate)
-if (!dir.create(out,recursive=TRUE)) stop("Could not create new output directory.")
+dir.create(out, recursive = TRUE, showWarnings = FALSE)
+if (!dir.exists(out)) stop("Could not create new output directory.")
 tables <- c(tables,extra,descriptive(s,paths[1]),history,list(butyrate_states=state))
+stopifnot(!anyDuplicated(names(tables)))
 for (name in names(tables)) write.csv(tables[[name]],file.path(out,paste0(name,".csv")),
                                      row.names=FALSE, na="")
 course_plots(tables,out)

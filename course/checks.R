@@ -1,6 +1,6 @@
 # Quick synthetic checks. This file reads no patient data and creates no files.
 for (file in c("02_cohort", "03_metabolomics", "04_longitudinal", "05_butyrate"))
-  source(file.path("R",paste0(file,".R")), local=TRUE)
+  source(file.path("R",paste0(file,".R")), local=FALSE)
 source("course/R/associations.R")
 source("course/R/prediction.R")
 RNGkind("Mersenne-Twister","Inversion","Rejection")

@@ -30,10 +30,21 @@ read_metabolomics <- function(path, ids, feature_row = NULL) {
     } else {
       separators <- gregexpr("],", buffer, fixed = TRUE)[[1L]]
       boundary <- tail(separators, 1L)
-      if (boundary < 1L) stop("Truncated or malformed BIOM data")
+      if (boundary < 1L) {
+        # Keep a trailing "]" in case "]]" is split across chunk reads.
+        carry <- if (nzchar(buffer) && substr(buffer, nchar(buffer), nchar(buffer)) == "]") "]" else ""
+        next_chunk <- read_chunk()
+        if (!nzchar(next_chunk)) stop("Truncated or malformed BIOM data")
+        buffer <- paste0(carry, next_chunk)
+        next
+      }
     }
-    tokens <- chartr("[],", "   ", substr(buffer, 1L, boundary))
+    raw_slice <- substr(buffer, 1L, boundary)
+    tokens <- chartr("[],", "   ", raw_slice)
     triplets <- scan(text = tokens, what = double(), quiet = TRUE)
+    if (end > 0L && length(triplets) == 0L) {
+      stop("BIOM data array is empty")
+    }
     stopifnot(length(triplets) > 0L, length(triplets) %% 3L == 0L)
     i <- seq.int(1L, length(triplets), by = 3L)
     feature_index <- triplets[i]

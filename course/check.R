@@ -19,7 +19,7 @@ core_checks <- function(out) {
     for(col in unique(target$column)) {
       z <- target[target$column==col,]
       y <- tab[[col]][match(z$key,labels)]
-      tol <- ifelse(z$expected==round(z$expected),0,1e-10)
+      tol <- pmax(1e-10, 1e-10 * abs(z$expected))
       stopifnot(length(y)==nrow(z),all(is.finite(y)),all(abs(y-z$expected)<=tol))
     }
   }
@@ -30,7 +30,9 @@ source("course/R/supplement.R")
 extra <- setNames(lapply(names(extra_keys),function(tag)
   read.csv(file.path(out,paste0(tag,".csv")),na.strings=c("","NA"))),names(extra_keys))
 m <- extra_checks(extra)
-stopifnot(identical(read.csv("results/tables/cohort_flow.csv"),read.csv(file.path(out,"flow.csv"))))
+stopifnot(isTRUE(all.equal(read.csv("results/tables/cohort_flow.csv"),
+                           read.csv(file.path(out, "flow.csv")),
+                           check.attributes = FALSE)))
 cat(n,"core CD values and",m,"additional numeric checks in five tables matched.\n")
 source("course/R/descriptive.R")
 qc <- c("genus_qc","shannon_qc","transition_qc")

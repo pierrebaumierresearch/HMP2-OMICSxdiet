@@ -67,8 +67,10 @@ context_tables <- function(s,metadata) {
     put(g,"diarrhoea_B",freq(diarr[b]))
     put(g,"procedure_B",freq(procedure[b]))
     put(g,"hospital_B",freq(hospital[b]))
+    onset_pct <- if (n > 0) 100 * dz[[2]] / n else NA_real_
+    resolution_pct <- if (n > 0) 100 * dz[[3]] / n else NA_real_
     put(g,"diarrhoea_A_to_B",c(complete=n,missing=length(a)-n,no_no=dz[[1]],onset_no_yes=dz[[2]],
-        resolution_yes_no=dz[[3]],yes_yes=dz[[4]],d[2:3],onset_pct=100*dz[[2]]/n,resolution_pct=100*dz[[3]]/n))
+        resolution_yes_no=dz[[3]],yes_yes=dz[[4]],d[2:3],onset_pct=onset_pct,resolution_pct=resolution_pct))
     h <- valid[a]&valid[b]; known <- nzchar(visit[a])&nzchar(visit[b])
     same <- visit[a]==visit[b]
     put(g,"hbi_pairs",c(complete=sum(h),A_unusable=sum(!valid[a]),B_unusable=sum(!valid[b]),
@@ -103,8 +105,9 @@ context_tables <- function(s,metadata) {
     u <- means(TRUE); v <- means(FALSE); valid <- is.finite(u-v)
     keep <- ok & e$participant_id %in% people[valid]
     denom <- rowSums(W[,valid,drop=FALSE])
-    b <- drop(W[,valid,drop=FALSE]%*%(u-v)[valid])/denom
-    ci <- limits(b[denom>0])
+    b <- ifelse(denom > 0, drop(W[,valid,drop=FALSE]%*%(u-v)[valid])/denom, NA_real_)
+    valid_draws <- b[denom > 0 & is.finite(b)]
+    ci <- if (length(valid_draws)) limits(valid_draws) else c(NA_real_, NA_real_)
     data.frame(measure=name,direction=if(start) "away" else "toward",contributors=sum(valid),
       switched_intervals=sum(keep&sw),stable_intervals=sum(keep&!sw),
       excluded_missing=sum(e$start_y==start & !is.finite(x)),
